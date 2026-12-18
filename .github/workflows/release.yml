@@ -6,11 +6,6 @@ on:
       version:
         description: 'Release version (e.g. 0.0.1 — without leading v)'
         required: true
-      zenodo:
-        description: 'Archive the release on Zenodo (needs deposition_id in scripts/zenodo-config.json)'
-        required: false
-        type: boolean
-        default: true
   push:
     tags:
       - 'v*.*.*'
@@ -87,74 +82,3 @@ jobs:
           echo
           echo "Run 'Register or Update Remote Plugin' in moleditpy-plugins with:"
           echo "  https://github.com/${{ github.repository }}/releases/download/v$VERSION/orbmol_calculator_$VERSION.zip"
-
-  # Archiving runs here rather than from zenodo.yml's `release: published`
-  # trigger: this workflow mints the release with GITHUB_TOKEN, and GitHub does
-  # not raise workflow-triggering events for token-authored actions, so that
-  # trigger never fires. Same shape as the PySCF Calculator's release.yml.
-  zenodo-upload:
-    # A tag push always archives; a manual dispatch can opt out.
-    if: ${{ github.event_name == 'push' || inputs.zenodo }}
-    runs-on: ubuntu-latest
-    needs: release
-
-    steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      # A new plugin has no Zenodo record yet: update_zenodo.py adds versions
-      # to an existing record. Until the first record is created by hand and
-      # its ID written to scripts/zenodo-config.json, archiving is skipped.
-      - name: Check Zenodo record
-        id: record
-        run: |
-          ID=$(python -c "import json; print(json.load(open('scripts/zenodo-config.json')).get('deposition_id') or '')")
-          if [ -z "$ID" ]; then
-            echo "No deposition_id in scripts/zenodo-config.json: Zenodo archiving skipped."
-            echo "Create the first record on zenodo.org, then put its ID there."
-          fi
-          echo "id=$ID" >> "$GITHUB_OUTPUT"
-
-      - name: Resolve tag
-        if: steps.record.outputs.id != ''
-        run: |
-          if [ "${{ github.event_name }}" = "push" ]; then
-            TAG="${GITHUB_REF_NAME}"
-          else
-            TAG="v${{ github.event.inputs.version }}"
-          fi
-          echo "TAG=$TAG" >> "$GITHUB_ENV"
-          echo "Archiving tag: $TAG"
-
-      - name: Download release assets
-        if: steps.record.outputs.id != ''
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          mkdir -p dist
-          ASSETS=$(gh release view "$TAG" --json assets --jq '.assets[].name | select(endswith(".zip"))')
-          while IFS= read -r asset; do
-            [ -z "$asset" ] || gh release download "$TAG" --pattern "$asset" --dir dist --skip-existing
-          done <<< "$ASSETS"
-          curl --fail --location --retry 3 -o "dist/source.tar.gz" \
-            "https://github.com/${{ github.repository }}/archive/refs/tags/${TAG}.tar.gz"
-          ls -la dist/
-
-      - name: Upload and Publish to Zenodo
-        if: steps.record.outputs.id != ''
-        env:
-          ZENODO_TOKEN: ${{ secrets.ZENODO_TOKEN }}
-        run: |
-          if [ -z "$ZENODO_TOKEN" ]; then
-            echo "ERROR: ZENODO_TOKEN is not set, so $TAG was released but not archived." >&2
-            exit 1
-          fi
-          python scripts/update_zenodo.py \
-            --publish \
-            --version-string "$TAG" \
-            dist/*
