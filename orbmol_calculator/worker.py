@@ -100,8 +100,8 @@ class CalculationWorker(QThread):
                     )
                     if result is not None:
                         freq.update({k: result[k] for k in (
-                            "converged", "steps", "energies_ev", "optimizer",
-                            "fmax_threshold")})
+                            "converged", "steps", "energies_ev", "fmaxes",
+                            "optimizer", "fmax_threshold")})
                     freq["mode"] = mode
                     result = freq
             result["model"] = s["model"]

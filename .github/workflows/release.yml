@@ -51,7 +51,7 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
-          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install "torch<2.16" --index-url https://download.pytorch.org/whl/cpu
           pip install pytest pytest-qt rdkit "PySide6-Essentials<6.12" numpy ase orb-models
           python -m pytest tests/ -q
 

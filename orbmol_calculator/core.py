@@ -325,6 +325,7 @@ def run_optimization(numbers, positions, calc, *, charge=0, multiplicity=1,
     atoms = build_atoms(numbers, positions, charge, multiplicity)
     atoms.calc = calc
     trajectory: list[float] = []
+    trajectory_fmax: list[float] = []
 
     def observer():
         if should_stop is not None and should_stop():
@@ -333,6 +334,7 @@ def run_optimization(numbers, positions, calc, *, charge=0, multiplicity=1,
         f = atoms.get_forces()
         fm = float(np.sqrt((f ** 2).sum(axis=1).max())) if len(atoms) else 0.0
         trajectory.append(e)
+        trajectory_fmax.append(fm)
         if on_step is not None:
             on_step(len(trajectory) - 1, e, fm)
 
@@ -351,6 +353,7 @@ def run_optimization(numbers, positions, calc, *, charge=0, multiplicity=1,
         "converged": converged,
         "steps": max(len(trajectory) - 1, 0),
         "energies_ev": trajectory,
+        "fmaxes": trajectory_fmax,
         "positions": new_positions.tolist(),
         "optimizer": optimizer,
         "fmax_threshold": fmax,

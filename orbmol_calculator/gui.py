@@ -1,22 +1,28 @@
 """Dialog for the OrbMol Calculator plugin.
 
-Layout follows the Tblite Calculator (settings / results / status) and
-the optimisation flow follows the xTB Optimizer (live step table, Cancel,
-coordinates written back with an undo checkpoint).  Everything that does
-not name the backend is shared line for line with the AIMNet2 Calculator.
+Layout follows the Tblite Calculator (settings left, results right;
+Save plot / Save GIF; Save / Load results) and the optimisation flow
+follows the xTB Optimizer (live step table, Cancel, coordinates
+written back with an undo checkpoint).  Everything that does not name
+the backend is shared line for line with the AIMNet2 Calculator.
 """
 
 from __future__ import annotations
 
 import logging
 import math
+import os
 
-from PySide6.QtCore import Qt
+import numpy as np
+
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QCheckBox,
     QComboBox,
     QDialog,
     QDoubleSpinBox,
+    QFileDialog,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
@@ -25,12 +31,14 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
     QVBoxLayout,
+    QWidget,
 )
 
 from . import core
@@ -40,6 +48,8 @@ from .vibrations import VibrationPanel
 from .worker import CalculationWorker
 
 logger = logging.getLogger(__name__)
+
+FRAMES_PER_GIF = 20  # one cycle, as the 3D animation
 
 PLUGIN_NAME = "OrbMol Calculator"
 
@@ -58,11 +68,15 @@ class CalculatorDialog(QDialog):
         super().__init__(parent)
         self.context = context
         self.setWindowTitle(PLUGIN_NAME)
-        self.setMinimumSize(600, 720)
-        self.resize(720, 900)
+        self.setMinimumSize(900, 600)
+        self.resize(1200, 780)
         self._worker: CalculationWorker | None = None
         self._symbols: list[str] = []
         self._run_mol = None
+        # The last finished run, for Save results.
+        self._result: dict | None = None
+        self._settings: dict | None = None
+        self._positions: list | None = None
         self._build_ui()
 
     # ------------------------------------------------------------------
@@ -70,7 +84,14 @@ class CalculatorDialog(QDialog):
     # ------------------------------------------------------------------
 
     def _build_ui(self):
-        root = QVBoxLayout(self)
+        # Settings on the left (scrolls when the screen is short), results
+        # on the right, so the summary and the plots keep their height.
+        outer = QVBoxLayout(self)
+        outer.setSpacing(8)
+        self.body = QSplitter(Qt.Orientation.Horizontal)
+        settings = QWidget()
+        root = QVBoxLayout(settings)
+        root.setContentsMargins(0, 0, 6, 0)
         root.setSpacing(8)
 
         grp = QGroupBox("Settings")
@@ -153,6 +174,28 @@ class CalculatorDialog(QDialog):
         self.grp_opt = grp_opt
         root.addWidget(grp_opt)
 
+        root.addStretch(1)
+        self.settings_scroll = QScrollArea()
+        self.settings_scroll.setWidget(settings)
+        self.settings_scroll.setWidgetResizable(True)
+        self.settings_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.settings_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.settings_scroll.setMinimumWidth(
+            settings.minimumSizeHint().width()
+            + self.settings_scroll.verticalScrollBar().sizeHint().width())
+        self.body.addWidget(self.settings_scroll)
+        # Scrolling the settings must not change the value under the mouse.
+        self._wheel_guard = _ScrollWheelGuard(self.settings_scroll)
+        for widget in settings.findChildren(QAbstractSpinBox) + settings.findChildren(QComboBox):
+            widget.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            widget.installEventFilter(self._wheel_guard)
+
+        # -- Results ----------------------------------------------------
+        results = QWidget()
+        root = QVBoxLayout(results)
+        root.setContentsMargins(6, 0, 0, 0)
+        root.setSpacing(8)
         self.summary = SummaryPanel()
         root.addWidget(self.summary)
 
@@ -173,7 +216,29 @@ class CalculatorDialog(QDialog):
         self.log_text.setReadOnly(True)
         self.log_text.setMaximumBlockCount(5000)
         self.tabs.addTab(self.log_text, "Log")
-        root.addWidget(self.tabs)
+        root.addWidget(self.tabs, 1)
+        save_row = QHBoxLayout()
+        save_row.addStretch()
+        self.btn_save_plot = QPushButton("Save plot…")
+        self.btn_save_plot.setToolTip(
+            "Save the graph on this tab as PNG or SVG, or its data as CSV.")
+        self.btn_save_plot.clicked.connect(self.save_plot)
+        save_row.addWidget(self.btn_save_plot)
+        self.btn_save_gif = QPushButton("Save GIF…")
+        self.btn_save_gif.setToolTip("Save the selected mode's animation as a GIF.")
+        self.btn_save_gif.clicked.connect(self.save_gif)
+        save_row.addWidget(self.btn_save_gif)
+        root.addLayout(save_row)
+        self.tabs.currentChanged.connect(lambda _i: self._update_media_buttons())
+        self.vibrations.table.currentCellChanged.connect(
+            lambda *_: self._update_media_buttons())
+        self.body.addWidget(results)
+        self.body.setStretchFactor(0, 0)
+        self.body.setStretchFactor(1, 1)
+        self.body.setChildrenCollapsible(False)
+        self._sized = False
+        outer.addWidget(self.body, 1)
+        root = outer
 
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 0)
@@ -190,10 +255,21 @@ class CalculatorDialog(QDialog):
         self.btn_cancel = QPushButton("Cancel")
         self.btn_cancel.setEnabled(False)
         self.btn_cancel.clicked.connect(self._on_cancel)
+        self.btn_save = QPushButton("Save results…")
+        self.btn_save.setToolTip(
+            "Writes a text report (.txt) and the run for Load results (.json).")
+        self.btn_save.setEnabled(False)
+        self.btn_save.clicked.connect(self.save_results)
+        self.btn_load = QPushButton("Load results…")
+        self.btn_load.setToolTip(
+            "Show a run saved with Save results (its .json file) again.")
+        self.btn_load.clicked.connect(self.load_results)
         self.btn_close = QPushButton("Close")
         self.btn_close.clicked.connect(self.accept)
         btn_row.addWidget(self.btn_run)
         btn_row.addWidget(self.btn_cancel)
+        btn_row.addWidget(self.btn_save)
+        btn_row.addWidget(self.btn_load)
         btn_row.addStretch()
         btn_row.addWidget(self.btn_close)
         root.addLayout(btn_row)
@@ -235,7 +311,10 @@ class CalculatorDialog(QDialog):
         )
         self.btn_run.setEnabled(not running)
         self.btn_cancel.setEnabled(running)
+        self.btn_save.setEnabled(not running and self._result is not None)
+        self.btn_load.setEnabled(not running)
         self.progress_bar.setVisible(running)
+        self._update_media_buttons()
 
     def _append_log(self, text: str):
         self.log_text.appendPlainText(text)
@@ -294,6 +373,9 @@ class CalculatorDialog(QDialog):
 
         self._symbols = [core.element_symbol(z) for z in numbers]
         self._run_mol = mol
+        self._result = None
+        self._settings = settings
+        self._positions = positions
         for table in (self.tbl_steps, self.tbl_atoms):
             table.setRowCount(0)
         self.vibrations.clear()
@@ -385,17 +467,32 @@ class CalculatorDialog(QDialog):
         headline, rows = self.summary_rows(r)
         return "\n".join([headline.text()] + [row.text() for row in rows])
 
-    def _on_result(self, r: dict):
+    def _display(self, r: dict):
+        """Fill the summary and every tab from a result (run or loaded)."""
+        self._result = r
+        if r.get("positions") is not None:
+            self._positions = r["positions"]  # optimised geometry
+        self.btn_save.setEnabled(self._worker is None)
         self.summary.set_result(*self.summary_rows(r))
         self._fill_atoms(r)
-        applied = True
-        if "converged" in r:
-            applied = self._apply_positions(r["positions"])
+        fmaxes = r.get("fmaxes")
+        if fmaxes and r.get("energies_ev"):
+            self.conv_plot.reset(r.get("fmax_threshold"))
+            self.tbl_steps.setRowCount(0)
+            for step, (energy, fmax) in enumerate(zip(r["energies_ev"], fmaxes)):
+                self._on_step_update(step, energy, fmax)
         if "frequencies_cm1" in r:
             self.vibrations.set_modes(
                 r["frequencies_cm1"], r.get("normal_modes") or [], r.get("positions"),
                 self._run_mol, r.get("ir_intensities_km_mol"))
             self.tabs.setCurrentWidget(self.vibrations)
+        self._update_media_buttons()
+
+    def _on_result(self, r: dict):
+        applied = True
+        if "converged" in r:
+            applied = self._apply_positions(r["positions"])
+        self._display(r)
         if not applied:
             return
         if "converged" in r:
@@ -405,6 +502,211 @@ class CalculatorDialog(QDialog):
             self.context.show_status_message(f"{PLUGIN_NAME}: {msg}", 5000)
         else:
             self.lbl_status.setText("Done.")
+
+
+    def showEvent(self, event):  # noqa: N802 - Qt API
+        super().showEvent(event)
+        if not self._sized:
+            # Settings at their narrowest; the results get the rest.
+            self._sized = True
+            self.body.setSizes([self.settings_scroll.minimumWidth(),
+                                max(1, self.body.width() - self.settings_scroll.minimumWidth())])
+
+    # ------------------------------------------------------------------
+    # Plots, GIF, saving and loading
+    # ------------------------------------------------------------------
+
+    def _update_media_buttons(self):
+        tab = self.tabs.currentWidget()
+        if tab is self.opt_tab:
+            self.btn_save_plot.setEnabled(bool(self.conv_plot.steps))
+        elif tab is self.vibrations:
+            self.btn_save_plot.setEnabled(bool(self.vibrations.freqs))
+        else:
+            self.btn_save_plot.setEnabled(False)
+        self.btn_save_gif.setEnabled(
+            tab is self.vibrations and self.vibrations.current_mode() is not None)
+
+    def save_plot(self):
+        from . import media
+
+        tab = self.tabs.currentWidget()
+        if tab is self.opt_tab and self.conv_plot.steps:
+            widget, name = self.conv_plot, "optimization"
+            text = media.convergence_csv(self.conv_plot)
+        elif tab is self.vibrations and self.vibrations.freqs:
+            widget = self.vibrations.spectrum
+            text = media.spectrum_csv(self.vibrations.freqs, self.vibrations.intensities)
+            name = "spectrum"
+        else:
+            return
+        path, chosen = QFileDialog.getSaveFileName(
+            self, "Save plot", f"{name}.png", media.PLOT_FILTERS)
+        if not path:
+            return
+        if not os.path.splitext(path)[1]:
+            path += {"SVG": ".svg", "CSV": ".csv"}.get((chosen or "PNG")[:3], ".png")
+        try:
+            path = media.save_plot(widget, path, text)
+        except (OSError, ImportError) as exc:
+            QMessageBox.warning(self, PLUGIN_NAME, f"Could not save the plot:\n{exc}")
+            return
+        self.lbl_status.setText(f"Saved {os.path.basename(path)}.")
+
+    def save_gif(self):
+        from . import media
+
+        panel = self.vibrations
+        idx = panel.current_mode()
+        problem = panel.animation_problem()
+        if idx is None or problem is not None:
+            QMessageBox.information(self, PLUGIN_NAME, problem or "Select a mode first.")
+            return
+        try:
+            import PIL  # noqa: F401
+        except ImportError:
+            QMessageBox.warning(self, PLUGIN_NAME,
+                                "Saving a GIF needs Pillow (pip install pillow).")
+            return
+        options = media.GifOptionsDialog(self)
+        if options.exec() != QDialog.DialogCode.Accepted:
+            return
+        opts = options.options()
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Save GIF", f"mode{idx + 1}.gif", "GIF image (*.gif)")
+        if not path:
+            return
+        if not path.lower().endswith(".gif"):
+            path += ".gif"
+        try:
+            frames = media.capture_mode_frames(
+                panel, FRAMES_PER_GIF, transparent=opts["transparent"])
+            media.write_gif(frames, path, fps=opts["fps"],
+                            transparent=opts["transparent"],
+                            high_quality=opts["high_quality"])
+        except Exception as exc:  # noqa: BLE001 - Qt slot; report, never crash the host
+            logger.exception("Saving the GIF failed")
+            QMessageBox.warning(self, PLUGIN_NAME, f"Could not save the GIF:\n{exc}")
+            return
+        self.lbl_status.setText(f"Saved {os.path.basename(path)}.")
+
+    def load_results(self):
+        """Show a run saved with Save results (its JSON file)."""
+        from . import export
+
+        if self._worker is not None and self._worker.isRunning():
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Load results", "", f"{PLUGIN_NAME} results (*.json)")
+        if not path:
+            return
+        try:
+            doc = export.load_result_json(path)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            QMessageBox.warning(self, PLUGIN_NAME, f"Could not load the results:\n{exc}")
+            return
+        self._show_loaded(doc, os.path.basename(path))
+
+    def _final_molblock(self) -> str:
+        """The calculated molecule at the final geometry, for the JSON file."""
+        from rdkit import Chem
+
+        mol = self._run_mol
+        if mol is None or self._positions is None or mol.GetNumAtoms() != len(self._positions):
+            return ""
+        try:
+            copy = Chem.Mol(mol)
+            conf = copy.GetConformer()
+            for i, (x, y, z) in enumerate(self._positions):
+                conf.SetAtomPosition(i, (float(x), float(y), float(z)))
+            return Chem.MolToMolBlock(copy)
+        except (ValueError, RuntimeError):
+            return ""
+
+    def _show_loaded(self, doc: dict, name: str = "", open_molecule: bool | None = None):
+        """Show a loaded run.
+
+        ``open_molecule``: True puts the saved molecule into the editor,
+        None asks when the editor holds a different molecule, False never
+        replaces it.
+        """
+        from . import export
+
+        result = doc["result"]
+        symbols = list(doc.get("symbols") or [])
+        saved = result.get("positions") or doc.get("positions_angstrom")
+        self._symbols = symbols
+        self._settings = doc.get("settings") or None
+        self._positions = doc.get("positions_angstrom")
+        mol = getattr(self.context, "current_mol", None)
+        matches = (mol is not None and saved is not None
+                   and [a.GetSymbol() for a in mol.GetAtoms()] == symbols)
+        if not matches and open_molecule is not False:
+            if open_molecule is None:
+                open_molecule = QMessageBox.question(
+                    self, PLUGIN_NAME,
+                    "The editor holds a different molecule.\nOpen the saved "
+                    "molecule in the editor?") == QMessageBox.StandardButton.Yes
+            saved_mol = export.molecule_from_doc(doc) if open_molecule else None
+            if saved_mol is not None:
+                self.context.current_mol = saved_mol
+                mol = getattr(self.context, "current_mol", None)
+                matches = (mol is not None
+                           and [a.GetSymbol() for a in mol.GetAtoms()] == symbols)
+        # The 3D view features (mode animation) work on the editor molecule
+        # when it is the same molecule; offer to put the saved geometry in.
+        self._run_mol = None
+        note = ""
+        if matches:
+            self._run_mol = mol
+            try:
+                current = np.asarray(mol.GetConformer().GetPositions(), dtype=float)
+                moved = np.abs(current - np.asarray(saved, dtype=float)).max() > 1e-4
+            except (ValueError, RuntimeError):
+                moved = True
+            if moved:
+                answer = QMessageBox.question(
+                    self, PLUGIN_NAME,
+                    "The molecule in the editor matches the saved run but its "
+                    "geometry differs.\nPut the saved geometry into the editor? "
+                    "(Needed to animate the modes; it can be undone.)")
+                if answer == QMessageBox.StandardButton.Yes:
+                    if not self._apply_positions(saved):
+                        note = " The saved geometry could not be applied."
+                else:
+                    note = " The editor keeps its geometry, so modes are not animated."
+        else:
+            note = (" The editor holds a different molecule, so the 3D view "
+                    "features are off." if symbols else "")
+        for table in (self.tbl_steps, self.tbl_atoms):
+            table.setRowCount(0)
+        self.conv_plot.reset()
+        self.vibrations.clear()
+        self._display(result)
+        self.lbl_status.setText(f"Loaded {name}.{note}".replace("Loaded .", "Loaded."))
+
+    def save_results(self):
+        """Write the text report and the JSON file."""
+        if self._result is None:
+            return
+        from . import PLUGIN_VERSION, export
+
+        model = str(self._result.get("model", "calculator")).replace("-", "_")
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Save results", f"{model}_results.txt", "Text report (*.txt)")
+        if not path:
+            return
+        try:
+            written = export.write_results(
+                path, self._result, symbols=self._symbols, positions=self._positions,
+                summary_text=self.format_summary(self._result), settings=self._settings,
+                plugin_version=PLUGIN_VERSION, molblock=self._final_molblock())
+        except (OSError, ValueError) as exc:
+            logger.exception("Saving results failed")
+            QMessageBox.warning(self, PLUGIN_NAME, f"Could not save the results:\n{exc}")
+            return
+        names = ", ".join(os.path.basename(p) for p in written)
+        self.lbl_status.setText(f"Saved {names}.")
 
     def _fill_atoms(self, r: dict):
         forces = r.get("forces_ev_per_angstrom") or []
@@ -473,3 +775,21 @@ class CalculatorDialog(QDialog):
         self.vibrations.shutdown()
         self.context.register_window("main_panel", None)
         super().done(result)
+
+
+class _ScrollWheelGuard(QObject):
+    """Sends the wheel to the scroll area unless the field has focus.
+
+    Without it, scrolling the settings column changes whichever spin box
+    or combo box passes under the mouse.
+    """
+
+    def __init__(self, scroll_area):
+        super().__init__(scroll_area)
+        self._scroll = scroll_area
+
+    def eventFilter(self, obj, event):  # noqa: N802 - Qt API
+        if event.type() == QEvent.Type.Wheel and not obj.hasFocus():
+            QCoreApplication.sendEvent(self._scroll.viewport(), event)
+            return True
+        return False

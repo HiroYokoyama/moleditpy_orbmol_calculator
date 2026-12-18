@@ -1,6 +1,7 @@
 """Vibrational modes: table, spectrum and animation in the 3D view.
 
-Shared line for line by the AIMNet2 and OrbMol Calculators.  The
+Shared line for line by the AIMNet2 and OrbMol Calculators,
+including the arrow-scale control from the Tblite Calculator.  The
 animation follows the PySCF Calculator's FreqVisualizer: the selected
 mode is played by moving the editor molecule's conformer and redrawing
 it, arrows show the displacement while paused, and the original
@@ -115,6 +116,15 @@ class VibrationPanel(QWidget):
                                    "while the animation is stopped.")
         self.chk_arrows.toggled.connect(lambda _on: self._show_arrows())
         ctrl.addWidget(self.chk_arrows)
+        ctrl.addWidget(QLabel("Arrow scale:"))
+        self.spin_arrow_scale = QDoubleSpinBox()
+        self.spin_arrow_scale.setRange(0.1, 20.0)
+        self.spin_arrow_scale.setSingleStep(0.5)
+        self.spin_arrow_scale.setValue(2.0)
+        self.spin_arrow_scale.setToolTip(
+            "Arrow length relative to the animation amplitude.")
+        self.spin_arrow_scale.valueChanged.connect(lambda _v: self._show_arrows())
+        ctrl.addWidget(self.spin_arrow_scale)
         ctrl.addStretch()
         layout.addLayout(ctrl)
         self._update_controls()
@@ -201,6 +211,7 @@ class VibrationPanel(QWidget):
         self.btn_play.setEnabled(ok or self.timer.isActive())
         self.spin_amp.setEnabled(bool(self.freqs))
         self.chk_arrows.setEnabled(bool(self.freqs))
+        self.spin_arrow_scale.setEnabled(bool(self.freqs))
 
     # -- 3D view ---------------------------------------------------------
 
@@ -245,7 +256,7 @@ class VibrationPanel(QWidget):
         if plotter is None:
             return
         try:
-            plotter.add_arrows(self._rest, self.modes[idx], mag=self.spin_amp.value() * 2,
+            plotter.add_arrows(self._rest, self.modes[idx], mag=self.spin_amp.value() * self.spin_arrow_scale.value(),
                                color="lightgreen", name=ARROW_ACTOR,
                                show_scalar_bar=False)
             plotter.render()

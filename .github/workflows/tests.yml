@@ -34,7 +34,7 @@ jobs:
       # CPU-only PyTorch first: the default Linux wheel pulls several GB of CUDA.
       - name: Install dependencies
         run: |
-          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install "torch<2.16" --index-url https://download.pytorch.org/whl/cpu
           pip install pytest pytest-qt pytest-cov rdkit "PySide6-Essentials<6.12" numpy ase orb-models
 
       # Includes the real_model tests, which download the model weights.

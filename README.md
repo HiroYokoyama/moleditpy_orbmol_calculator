@@ -40,6 +40,10 @@ The AIMNet2 Calculator plugin has the same layout with AIMNet2 as the backend.
 - **Device:** CPU, CUDA, or automatic
 - **Summary:** the energy on top and the other results in a labelled grid,
   with warnings highlighted and a Copy button for plain text
+- **Saving:** Save plot (optimisation graph / IR spectrum as PNG, SVG or
+  CSV), Save GIF (the selected mode's animation, with an arrow scale
+  setting), and Save / Load results (a text report plus the run as plain
+  JSON, molecule included, shown again on load)
 - Calculations run on a background thread; the dialog stays responsive
 
 ![Vibrations tab](docs/frequencies.png)
@@ -53,17 +57,18 @@ H to Bi (atomic numbers 1–83), the range of the OMol25 training data.
 - MoleditPy >= 5.0.0, < 6.0.0
 - Python 3.12. orb-models 0.7.0 pins `dm-tree==0.1.8`, which has no wheels
   for Python 3.13 or later and does not build from source there.
-- `orb-models` (pulls in PyTorch)
+- `orb-models` (pulls in PyTorch). PyTorch must be older than 2.16:
+  orb-models 0.7.0 calls `torch.jit.script`, which PyTorch 2.16 removed.
 
 ```bash
-pip install orb-models
+pip install "torch<2.16" orb-models
 ```
 
 On a machine without an NVIDIA GPU, installing the CPU build of PyTorch
 first avoids several GB of CUDA libraries:
 
 ```bash
-pip install torch --index-url https://download.pytorch.org/whl/cpu
+pip install "torch<2.16" --index-url https://download.pytorch.org/whl/cpu
 pip install orb-models
 ```
 
