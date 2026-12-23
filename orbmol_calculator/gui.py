@@ -346,6 +346,7 @@ class CalculatorDialog(QDialog):
             "optimizer": self.combo_optimizer.currentText(),
             "fmax": float(self.spin_fmax.value()),
             "max_steps": int(self.spin_maxsteps.value()),
+            "unchecked_xyz": core.is_unchecked_xyz(mol),
             "backend_options": {
                 name: combo.currentData() for name, combo in self.backend_combos.items()
             },
@@ -370,6 +371,18 @@ class CalculatorDialog(QDialog):
             QMessageBox.critical(self, PLUGIN_NAME, f"Failed to read molecule: {exc}")
             return
         settings["model"] = model
+        if settings["unchecked_xyz"] and self.chk_auto_charge.isChecked():
+            # Without formal charges an ion would be run as a neutral molecule.
+            used = f"charge {settings['charge']:+d} and multiplicity {settings['multiplicity']}"
+            answer = QMessageBox.question(
+                self, PLUGIN_NAME,
+                "This molecule was loaded from XYZ without chemistry checks, so "
+                f"its charge and spin are not known.\nRun with {used}?\n\n"
+                "To use other values, choose No, untick 'Read charge and spin "
+                "from the molecule' and set them.")
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            notes = [*notes, f"Charge and spin not known from the XYZ file: used {used}."]
 
         self._symbols = [core.element_symbol(z) for z in numbers]
         self._run_mol = mol

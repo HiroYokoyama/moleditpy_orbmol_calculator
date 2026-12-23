@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.1 — 2026-12-23
+
+- Metal complexes loaded from XYZ can be calculated. Every run of a
+  molecule with a d- or f-block metal, or of any XYZ loaded without
+  chemistry checks, stopped with "Failed to read molecule".
+- Such a file gives no charge or spin, so Run shows the values it would
+  use and asks before it starts. No question when they are set by hand.
+
 ## 0.2.0 — 2026-12-18
 
 - Dialog layout follows the Tblite Calculator: settings in a scrolling
