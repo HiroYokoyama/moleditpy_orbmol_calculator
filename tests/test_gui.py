@@ -169,6 +169,20 @@ def test_opt_freq_fills_frequency_table(qtbot, emt, warnings):
     assert "Frequencies: 3 modes" in text and "Optimization:" in text
 
 
+def test_frequencies_name_the_recommended_precision(qtbot, emt, warnings):
+    dialog = gui.CalculatorDialog(FakeContext(_mol("O")))
+    qtbot.addWidget(dialog)
+    _run(qtbot, dialog)
+    assert "float32-highest" not in dialog.summary.plain_text()
+    _set_mode(dialog, "frequencies")
+    _run(qtbot, dialog)
+    assert "recommends float32-highest" in dialog.summary.plain_text()
+    combo = dialog.backend_combos["precision"]
+    combo.setCurrentIndex(combo.findData("float32-highest"))
+    _run(qtbot, dialog)
+    assert "recommends" not in dialog.summary.plain_text()
+
+
 def test_frequencies_warn_away_from_minimum(qtbot, emt, warnings):
     dialog = gui.CalculatorDialog(FakeContext(_mol("O")))
     qtbot.addWidget(dialog)
@@ -214,8 +228,8 @@ def test_results_view_after_opt_freq(qtbot, emt, warnings):
     optimized = mol.GetConformer().GetPositions().copy()
     panel.play()
     panel._next_frame()
-    assert abs(mol.GetConformer().GetPositions() - optimized).max() > 1e-4
-    dialog.done(0)  # closing stops the animation and puts the atoms back
+    assert abs(mol.GetConformer().GetPositions() - optimized).max() < 1e-9
+    dialog.done(0)  # closing stops the animation
     assert not panel.timer.isActive()
     assert abs(mol.GetConformer().GetPositions() - optimized).max() < 1e-9
 

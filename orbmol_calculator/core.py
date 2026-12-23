@@ -99,6 +99,9 @@ def load_model(key: str, device: str = "auto", precision: str = "float32-high"):
     The first call for a model downloads its weights (about 100 MB) to
     the cached-path cache directory; later runs reuse both the file and
     this in-process object, so the second calculation starts immediately.
+
+    orb-models sets PyTorch's process-wide precision only while loading, and
+    builds every later input with it, so it is set again for a cached model.
     """
     if key not in MODELS_BY_KEY:
         raise ValueError(f"Unknown model: {key!r}")
@@ -118,6 +121,9 @@ def load_model(key: str, device: str = "auto", precision: str = "float32-high"):
         if "expose_experimental_charges" in inspect.signature(loader).parameters:
             kwargs["expose_experimental_charges"] = True
         _base_cache[cache_key] = loader(**kwargs)
+    from orb_models.common.training.util import set_torch_precision
+
+    set_torch_precision(precision)
     return _base_cache[cache_key]
 
 
@@ -399,9 +405,10 @@ def _numerical_hessian(atoms, delta, should_stop=None) -> np.ndarray:
 
 # An atom farther than this from the molecular axis makes the molecule
 # non-linear.  An absolute distance, not a ratio of singular values: an
-# optimizer leaves a linear molecule bent by a few thousandths of an
-# angstrom, and such a molecule must still get 3N-5 modes.
-LINEAR_TOLERANCE_ANGSTROM = 0.01
+# optimizer leaves a linear molecule slightly bent (a soft one such as
+# diacetylene by about 0.02 angstrom at a force of 0.01 eV/angstrom), and
+# such a molecule must still get 3N-5 modes.
+LINEAR_TOLERANCE_ANGSTROM = 0.05
 
 
 def _is_linear(positions, tol=LINEAR_TOLERANCE_ANGSTROM) -> bool:

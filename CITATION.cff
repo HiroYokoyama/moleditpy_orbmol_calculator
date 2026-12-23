@@ -5,7 +5,7 @@ title: "OrbMol Calculator for MoleditPy"
 authors:
   - family-names: "Yokoyama"
     given-names: "Hiromichi"
-version: "0.2.1"
+version: "0.2.2"
 date-released: "2026-12-23"
 license: "LGPL-3.0-or-later"
 repository-code: "https://github.com/HiroYokoyama/moleditpy_orbmol_calculator"

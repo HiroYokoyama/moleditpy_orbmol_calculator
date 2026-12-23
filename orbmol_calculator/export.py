@@ -169,17 +169,39 @@ def molecule_from_doc(doc: dict):
         rdDetermineBonds.DetermineConnectivity(mol)
     except (ValueError, RuntimeError):
         pass  # atoms only
+    mol.SetIntProp("_xyz_skip_checks", 1)  # distance bonds, as from an XYZ file
     return mol
+
+
+def same_bonds(mol, doc: dict) -> bool:
+    """False when ``mol`` joins other atom pairs than the saved molecule.
+
+    True as well when the file holds no bonds to compare with.
+    """
+    if not doc.get("molblock"):
+        return True
+    from rdkit import Chem
+
+    saved = Chem.MolFromMolBlock(doc["molblock"], removeHs=False, sanitize=False)
+    if saved is None:
+        return True
+
+    def pairs(m):
+        return {frozenset((b.GetBeginAtomIdx(), b.GetEndAtomIdx())) for b in m.GetBonds()}
+
+    return pairs(mol) == pairs(saved)
 
 
 # --- both files at once --------------------------------------------------
 
 def write_results(base_path: str, result: dict, *, symbols, positions,
                   summary_text: str, settings=None, plugin_version="",
-                  molblock: str = "") -> list[str]:
+                  molblock: str = "", confirm=None) -> list[str]:
     """Write <base>.txt and <base>.json; return the paths written.
 
-    The .json file is what Load results reads.
+    The .json file is what Load results reads.  ``confirm(paths)`` is asked
+    before files other than ``base_path`` itself are replaced; nothing is
+    written when it returns False.
     """
     root, ext = os.path.splitext(base_path)
     if ext.lower() not in (".txt", ".json"):
@@ -194,6 +216,12 @@ def write_results(base_path: str, result: dict, *, symbols, positions,
                      settings=settings, plugin_version=plugin_version,
                      molblock=molblock)),
     ]
+    # The save dialog has only asked about the path chosen in it.
+    chosen = os.path.normcase(os.path.abspath(base_path))
+    existing = [path for path, _ in outputs if os.path.exists(path)
+                and os.path.normcase(os.path.abspath(path)) != chosen]
+    if existing and confirm is not None and not confirm(existing):
+        return []
     written = []
     for path, text in outputs:
         with open(path, "w", encoding="utf-8", newline="\n") as fh:

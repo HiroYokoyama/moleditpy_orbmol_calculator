@@ -7,13 +7,14 @@ one this repository holds.
 import json
 import os
 import time
+import types
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np
 import pytest
 from ase.calculators.emt import EMT
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 from rdkit import Chem
 from rdkit.Chem import AllChem
 
@@ -57,7 +58,7 @@ class Plotter:
         pass
 
     def screenshot(self, transparent_background=False, return_img=False):
-        pos = self.ctx.current_mol.GetConformer().GetPositions()
+        pos = self.ctx.drawn
         self.shots.append(pos.copy())
         img = np.zeros((24, 32, 4 if transparent_background else 3), dtype=np.uint8)
         img[..., 0] = int(abs(pos[1, 1]) * 100) % 255
@@ -77,9 +78,18 @@ class Context:
         self.current_mol = mol
         self._windows = {}
         self.plotter = Plotter(self)
+        self.drawn = None
+        self.window = None
+        self.calls = []
 
     def get_main_window(self):
-        return None
+        return self.window
+
+    def enter_3d_viewer_mode(self):
+        self.calls.append("viewer")
+
+    def reset_3d_camera(self):
+        pass
 
     def get_window(self, name):
         return self._windows.get(name)
@@ -91,13 +101,25 @@ class Context:
         pass
 
     def push_undo_checkpoint(self):
-        pass
+        self.calls.append("undo")
 
     def refresh_3d_view(self):
-        pass
+        self.draw_molecule_3d(self.current_mol)
 
     def draw_molecule_3d(self, mol):
-        pass
+        self.drawn = mol.GetConformer().GetPositions().copy()
+
+
+class HostWindow(QWidget):
+    """The parts of the main window that opening a document uses."""
+
+    def __init__(self, ctx, may_replace):
+        super().__init__()
+        self.is_xyz_derived = None
+        self.state_manager = types.SimpleNamespace(
+            check_unsaved_changes=lambda: ctx.calls.append("ask") or may_replace)
+        self.edit_actions_manager = types.SimpleNamespace(
+            clear_all=lambda skip_check=False: ctx.calls.append("clear"))
 
 
 def _water(seed=42):
@@ -252,4 +274,91 @@ def test_load_rejects_other_files(app, boxes, tmp_path, monkeypatch):
     dialog.load_results()
     assert boxes and "not a" in boxes[0]
     assert dialog._result is None
+    dialog.done(0)
+
+
+def _embedded(smiles, seed=42):
+    mol = Chem.AddHs(Chem.MolFromSmiles(smiles))
+    AllChem.EmbedMolecule(mol, randomSeed=seed)
+    return mol
+
+
+def _saved_doc(app):
+    """A finished run of water as Load results reads it."""
+    dialog, _ = _opt_freq(app, _water())
+    doc = json.loads(export.result_json(
+        dialog._result, symbols=dialog._symbols, positions=dialog._positions,
+        settings=dialog._settings, molblock=dialog._final_molblock()))
+    dialog.done(0)
+    return doc
+
+
+@pytest.mark.parametrize("may_replace", [True, False])
+def test_opening_the_saved_molecule_starts_a_new_document(app, boxes, may_replace):
+    doc = _saved_doc(app)
+    old = _embedded("C")
+    ctx = Context(old)
+    ctx.window = HostWindow(ctx, may_replace)
+    dialog = gui_mod.CalculatorDialog(ctx)
+    assert dialog._show_loaded(doc, "run", open_molecule=True) is may_replace
+    if may_replace:
+        assert ctx.calls == ["ask", "clear", "viewer", "undo"]
+        assert ctx.current_mol.GetNumAtoms() == 3
+        assert ctx.window.is_xyz_derived is False
+    else:
+        assert ctx.calls == ["ask"] and ctx.current_mol is old
+        assert dialog._result is None and "cancelled" in dialog.lbl_status.text()
+    dialog.done(0)
+
+
+def test_loading_while_a_mode_plays_keeps_the_loaded_geometry(app, boxes, monkeypatch):
+    doc = _saved_doc(app)
+    dialog, ctx = _opt_freq(app, _water())
+    dialog.vibrations.select_mode(0)
+    dialog.vibrations.play()
+    dialog.vibrations._next_frame()
+    saved = np.asarray(doc["result"]["positions"]) + [1.0, 0.0, 0.0]
+    doc["result"]["positions"] = saved.tolist()
+    monkeypatch.setattr(gui_mod.QMessageBox, "question",
+                        staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes))
+    dialog._show_loaded(doc)
+    assert not dialog.vibrations.timer.isActive()
+    np.testing.assert_allclose(ctx.current_mol.GetConformer().GetPositions(), saved)
+    np.testing.assert_allclose(ctx.drawn, saved)
+    dialog.done(0)
+
+
+def test_isomer_with_the_same_element_order_is_a_different_molecule(app, boxes, monkeypatch):
+    ortho, meta = _embedded("Cc1c(C)cccc1"), _embedded("Cc1cc(C)ccc1")
+    symbols = [a.GetSymbol() for a in ortho.GetAtoms()]
+    assert symbols == [a.GetSymbol() for a in meta.GetAtoms()]
+    before = meta.GetConformer().GetPositions().copy()
+    doc = dict(_saved_doc(app), symbols=symbols, molblock=Chem.MolToMolBlock(ortho))
+    doc["result"]["positions"] = ortho.GetConformer().GetPositions().tolist()
+    asked = []
+    monkeypatch.setattr(gui_mod.QMessageBox, "question", staticmethod(
+        lambda *a, **k: asked.append(a[2]) or QMessageBox.StandardButton.No))
+    dialog = gui_mod.CalculatorDialog(Context(meta))
+    dialog._show_loaded(doc)
+    assert len(asked) == 1 and "different molecule" in asked[0]
+    np.testing.assert_allclose(meta.GetConformer().GetPositions(), before)
+    assert export.same_bonds(ortho, doc) and not export.same_bonds(meta, doc)
+    dialog.done(0)
+
+
+def test_save_asks_before_replacing_a_file_not_chosen(app, boxes, tmp_path, monkeypatch):
+    dialog, _ = _opt_freq(app, _water())
+    (tmp_path / "run.json").write_text("older run")
+    (tmp_path / "run.txt").write_text("older report")  # the save dialog asks for this one
+    monkeypatch.setattr(gui_mod.QFileDialog, "getSaveFileName",
+                        lambda *a, **k: (str(tmp_path / "run.txt"), ""))
+    asked = []
+    for answer in (QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes):
+        monkeypatch.setattr(gui_mod.QMessageBox, "question", staticmethod(
+            lambda *a, r=answer, **k: asked.append(a[2]) or r))
+        dialog.save_results()
+        replaced = answer == QMessageBox.StandardButton.Yes
+        assert ((tmp_path / "run.json").read_bytes() != b"older run") == replaced
+        assert ((tmp_path / "run.txt").read_bytes() != b"older report") == replaced
+    assert len(asked) == 2 and "run.json" in asked[0] and "run.txt" not in asked[0]
     dialog.done(0)

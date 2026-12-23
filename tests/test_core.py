@@ -210,6 +210,28 @@ def test_make_calculator_without_charges_switch(monkeypatch):
     assert calls == [("cpu", "float32-high", False)]
 
 
+def test_cached_model_gets_its_own_precision_back(monkeypatch):
+    pytest.importorskip("orb_models")
+    import torch
+    from orb_models.common.training import util
+
+    calls, _ = _fake_orb(monkeypatch)
+    before = (torch.get_default_dtype(), torch.get_float32_matmul_precision())
+    try:
+        seen = []
+        for precision in ("float32-highest", "float64", "float32-high", "float32-highest"):
+            core.load_model("orbmol-v2", "cpu", precision)
+            seen.append((torch.get_default_dtype(), torch.get_float32_matmul_precision()))
+    finally:
+        util.set_torch_precision("float32-high")
+        torch.set_default_dtype(before[0])
+        torch.set_float32_matmul_precision(before[1])
+    assert len(calls) == 3  # the last one came from the cache
+    assert seen[1][0] == torch.float64
+    assert seen[2] == (torch.float32, "high")
+    assert seen[0] == seen[3] == (torch.float32, "highest")
+
+
 def test_load_model_rejects_unknown_settings():
     with pytest.raises(ValueError, match="Unknown model"):
         core.load_model("nope", "cpu")
@@ -352,6 +374,24 @@ def test_nearly_linear_molecule_keeps_all_bending_modes(bend):
     assert r["n_imaginary"] == 0
     assert r["frequencies_cm1"] == pytest.approx(exact["frequencies_cm1"], rel=1e-3)
     assert min(r["frequencies_cm1"]) > 100
+
+
+def test_long_linear_molecule_keeps_a_soft_bend():
+    # Diacetylene with a leftover bend of about 0.02 angstrom off the axis.
+    x = np.array([-2.95, -1.89, -0.69, 0.69, 1.89, 2.95])
+    masses = np.array([1.0, 12.0, 12.0, 12.0, 12.0, 1.0])
+    straight = np.column_stack([x, np.zeros(6), np.zeros(6)])
+    basis = core._translation_rotation_basis(straight, masses)
+    internal = np.linalg.svd(basis, full_matrices=True)[0][:, basis.shape[1]:]
+    hmw = internal @ np.diag(np.linspace(0.05, 5.0, 13)) @ internal.T
+    sqm = np.repeat(np.sqrt(masses), 3)
+    hessian = hmw * np.outer(sqm, sqm)
+    exact = core.harmonic_frequencies(hessian, straight, masses)
+    bent = straight.copy()
+    bent[:, 1] = 0.006 * x ** 2
+    r = core.harmonic_frequencies(hessian, bent, masses)
+    assert len(r["frequencies_cm1"]) == 13 and r["n_imaginary"] == 0
+    assert r["zpe_kcal_mol"] == pytest.approx(exact["zpe_kcal_mol"], rel=0.01)
 
 
 def test_bent_molecule_has_three_n_minus_six_modes():
@@ -513,3 +553,21 @@ def test_check_model_refuses_impossible_charge_and_multiplicity(charge, mult):
 def test_check_model_accepts_possible_open_shell_pairs():
     assert core.check_model("orbmol-v2", [8, 1, 1], 1, 2)[0]
     assert core.check_model("orbmol-v2", [8, 1, 1], 0, 3)[0]
+
+
+@pytest.mark.real_model
+@pytest.mark.parametrize("key", ["orbmol-v2", "orbmol-v1-conservative"])
+@pytest.mark.parametrize("first, second", [
+    ("float32-high", "float64"), ("float64", "float32-high")])
+def test_real_energy_after_switching_precision_and_back(key, first, second):
+    pytest.importorskip("orb_models")
+
+    def energy(precision):
+        calc = core.make_calculator(key, charge=0, multiplicity=1, device="cpu",
+                                    precision=precision)
+        return core.run_singlepoint(*H2O, calc)["energy_ev"]
+
+    before = _try(lambda: energy(first))
+    other = energy(second)
+    assert energy(first) == pytest.approx(before, abs=1e-6)
+    assert other == pytest.approx(before, abs=1e-2)
