@@ -121,6 +121,9 @@ def load_model(key: str, device: str = "auto", precision: str = "float32-high"):
         if "expose_experimental_charges" in inspect.signature(loader).parameters:
             kwargs["expose_experimental_charges"] = True
         _base_cache[cache_key] = loader(**kwargs)
+    from orb_models.common.training.util import set_torch_precision
+
+    set_torch_precision(precision)
     return _base_cache[cache_key]
 
 
