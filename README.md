@@ -20,7 +20,8 @@ The AIMNet2 Calculator plugin has the same layout with AIMNet2 as the backend.
   - OrbMol-v2 — adds a learned long-range Coulomb term (default)
   - OrbMol-v1 conservative — forces are exact energy gradients
   - OrbMol-v1 direct — fastest; forces are predicted directly
-- **Precision:** float32-high (default), float32-highest or float64
+- **Precision:** automatic (float32-highest for frequencies, float32-high for
+  the other tasks), or float32-high, float32-highest or float64 for every task
 - **Properties:** total energy (eV, Hartree, kcal/mol), forces (max / RMS),
   frequencies with imaginary modes marked and the zero-point energy.
   orb-models releases after 0.7.0 also report OrbMol-v2's experimental

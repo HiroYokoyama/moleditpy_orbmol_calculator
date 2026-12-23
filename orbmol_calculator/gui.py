@@ -337,6 +337,8 @@ class CalculatorDialog(QDialog):
         else:
             charge = self.spin_charge.value()
             mult = self.spin_multiplicity.value()
+        backend = {name: combo.currentData() for name, combo in self.backend_combos.items()}
+        backend["precision"] = core.resolve_precision(backend["precision"], self._mode())
         return {
             "mode": self._mode(),
             "model": self.combo_model.currentData(),
@@ -347,9 +349,7 @@ class CalculatorDialog(QDialog):
             "fmax": float(self.spin_fmax.value()),
             "max_steps": int(self.spin_maxsteps.value()),
             "unchecked_xyz": core.is_unchecked_xyz(mol),
-            "backend_options": {
-                name: combo.currentData() for name, combo in self.backend_combos.items()
-            },
+            "backend_options": backend,
         }
 
     def _on_run(self):

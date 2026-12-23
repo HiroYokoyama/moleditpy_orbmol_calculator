@@ -173,14 +173,16 @@ def test_frequencies_name_the_recommended_precision(qtbot, emt, warnings):
     dialog = gui.CalculatorDialog(FakeContext(_mol("O")))
     qtbot.addWidget(dialog)
     _run(qtbot, dialog)
-    assert "float32-highest" not in dialog.summary.plain_text()
+    assert emt[-1]["precision"] == "float32-high"
     _set_mode(dialog, "frequencies")
     _run(qtbot, dialog)
-    assert "recommends float32-highest" in dialog.summary.plain_text()
-    combo = dialog.backend_combos["precision"]
-    combo.setCurrentIndex(combo.findData("float32-highest"))
-    _run(qtbot, dialog)
+    assert emt[-1]["precision"] == "float32-highest"
     assert "recommends" not in dialog.summary.plain_text()
+    combo = dialog.backend_combos["precision"]
+    combo.setCurrentIndex(combo.findData("float32-high"))
+    _run(qtbot, dialog)
+    assert emt[-1]["precision"] == "float32-high"
+    assert "recommends float32-highest" in dialog.summary.plain_text()
 
 
 def test_frequencies_warn_away_from_minimum(qtbot, emt, warnings):
