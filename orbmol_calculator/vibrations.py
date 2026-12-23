@@ -3,9 +3,9 @@
 Shared line for line by the AIMNet2 and OrbMol Calculators,
 including the arrow-scale control from the Tblite Calculator.  The
 animation follows the PySCF Calculator's FreqVisualizer: the selected
-mode is played by moving the editor molecule's conformer and redrawing
-it, arrows show the displacement while paused, and the original
-coordinates are always put back.  Unlike the PySCF version the modes
+mode is played by drawing a displaced copy of the editor molecule, so
+the molecule itself (what the host saves) never moves, and arrows show
+the displacement while paused.  Unlike the PySCF version the modes
 are only animated on the very molecule and geometry they were computed
 for; anything else is refused with a note instead of being guessed.
 """
@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from rdkit import Chem
 
 from .plots import SpectrumPlot
 
@@ -65,7 +66,7 @@ class VibrationPanel(QWidget):
         self.intensities = None
         self._mol = None
         self._rest = None        # coordinates the modes belong to
-        self._saved = None       # editor coordinates while animating
+        self._frame_mol = None   # displaced copy drawn while animating
         self._frame = 0
         self._arrows_shown = False
         self.timer = QTimer(self)
@@ -221,20 +222,38 @@ class VibrationPanel(QWidget):
         except Exception:  # noqa: BLE001 - host without a 3D view
             return None
 
-    def _redraw(self):
+    def _redraw(self, mol=None):
         draw = getattr(self.context, "draw_molecule_3d", None)
         try:
             if draw is not None:
-                draw(self._mol)
+                draw(self._mol if mol is None else mol)
             else:
                 self.context.refresh_3d_view()
         except (AttributeError, RuntimeError) as exc:
             logger.warning("3D redraw skipped: %s", exc)
 
     def _set_positions(self, coords):
-        conf = self._mol.GetConformer()
+        conf = self._frame_mol.GetConformer()
         for i, (x, y, z) in enumerate(coords):
             conf.SetAtomPosition(i, (float(x), float(y), float(z)))
+
+    def draw_displaced(self, idx: int, phase: float):
+        """Draw mode ``idx`` at ``phase`` (radians) without moving the molecule."""
+        if self._frame_mol is None:
+            self._frame_mol = Chem.Mol(self._mol)
+        self._set_positions(self._rest + self.modes[idx] * self.spin_amp.value()
+                            * math.sin(phase))
+        self._redraw(self._frame_mol)
+
+    def draw_rest(self):
+        """Draw the molecule itself again.
+
+        Only while the editor still shows it; drawing it after the user
+        loaded another one would replace their view.
+        """
+        self._frame_mol = None
+        if getattr(self.context, "current_mol", None) is self._mol:
+            self._redraw()
 
     def _clear_arrows(self):
         plotter = self._plotter()
@@ -284,7 +303,7 @@ class VibrationPanel(QWidget):
             self._update_controls()
             return
         self._clear_arrows()
-        self._saved = np.asarray(self._mol.GetConformer().GetPositions(), dtype=float)
+        self._frame_mol = None
         self._frame = 0
         self.timer.start()
         self.btn_play.setText("Stop")
@@ -292,35 +311,25 @@ class VibrationPanel(QWidget):
 
     def _next_frame(self):
         idx = self.current_mode()
-        if (idx is None or self._mol is None or self._saved is None
-                or getattr(self.context, "current_mol", None) is not self._mol):
+        # Also stops when the molecule was replaced or edited meanwhile.
+        if idx is None or self.animation_problem() is not None:
             self.stop()
             return
         self._frame += 1
         phase = 2 * math.pi * (self._frame % FRAMES_PER_CYCLE) / FRAMES_PER_CYCLE
         try:
-            self._set_positions(self._saved + self.modes[idx] * self.spin_amp.value()
-                                * math.sin(phase))
+            self.draw_displaced(idx, phase)
         except (AttributeError, RuntimeError, ValueError) as exc:
             logger.warning("animation stopped: %s", exc)
             self.stop()
-            return
-        self._redraw()
 
     def stop(self):
-        """Stop the animation and put the editor's coordinates back."""
+        """Stop the animation and draw the molecule itself again."""
         was_running = self.timer.isActive()
         self.timer.stop()
         self.btn_play.setText("Play")
-        if was_running and self._mol is not None and self._saved is not None:
-            try:
-                self._set_positions(self._saved)
-            except (AttributeError, RuntimeError, ValueError) as exc:
-                logger.warning("restore skipped: %s", exc)
-            # Redraw only while the editor still shows this molecule; drawing
-            # it after the user loaded another one would replace their view.
-            if getattr(self.context, "current_mol", None) is self._mol:
-                self._redraw()
+        if was_running and self._mol is not None:
+            self.draw_rest()
         self._refresh_note()
         self._update_controls()
         if was_running:

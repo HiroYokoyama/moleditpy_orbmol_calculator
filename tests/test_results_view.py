@@ -247,6 +247,8 @@ def test_select_shows_arrows_and_play_restores(qtbot):
     assert vibrations.ARROW_ACTOR in plotter.removed  # no arrows while moving
     for _ in range(5):
         panel._next_frame()
+        # The host saves this molecule, so a frame must never reach it.
+        assert np.allclose(mol.GetConformer().GetPositions(), start)
     assert ctx.drawn and np.abs(ctx.drawn[-1] - start).max() > 1e-3
     panel.select_mode(2)  # switching mode while playing restarts the cycle
     assert panel._frame == 0
@@ -280,6 +282,20 @@ def test_animation_stops_without_redrawing_a_replaced_molecule(qtbot):
     assert np.allclose(mol.GetConformer().GetPositions(), start)
     assert "different molecule" in panel.lbl_note.text()
     assert not panel.btn_play.isEnabled()
+
+
+def test_atom_moved_while_playing_is_kept(qtbot):
+    ctx = ViewContext(_mol(), FakePlotter())
+    mol = ctx.current_mol
+    panel = _panel(qtbot, ctx)
+    panel.select_mode(0)
+    panel.play()
+    panel._next_frame()
+    mol.GetConformer().SetAtomPosition(0, (5.0, 5.0, 5.0))
+    panel._next_frame()
+    assert not panel.timer.isActive() and "has moved" in panel.lbl_note.text()
+    assert np.allclose(mol.GetConformer().GetPositions()[0], 5.0)
+    assert np.allclose(ctx.drawn[-1][0], 5.0)
 
 
 @pytest.mark.parametrize("change, expected", [

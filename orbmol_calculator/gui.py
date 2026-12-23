@@ -470,6 +470,10 @@ class CalculatorDialog(QDialog):
                 "Frequencies", f"{len(r['frequencies_cm1'])} modes, {n_imag} imaginary",
                 f"{r.get('hessian_method')} Hessian", "warn" if n_imag else "good"))
             rows.append(SummaryRow("ZPE", f"{r['zpe_kcal_mol']:.3f} kcal/mol"))
+            if (r.get("backend_options") or {}).get("precision") == "float32-high":
+                rows.append(SummaryRow(
+                    "Precision", "float32-high",
+                    "orb-models recommends float32-highest for frequencies"))
             if not r.get("stationary", True):
                 rows.append(SummaryRow(
                     "Warning", "not a stationary point",
@@ -636,24 +640,27 @@ class CalculatorDialog(QDialog):
         except (ValueError, RuntimeError):
             return ""
 
-    def _show_loaded(self, doc: dict, name: str = "", open_molecule: bool | None = None):
+    def _show_loaded(self, doc: dict, name: str = "", open_molecule: bool | None = None) -> bool:
         """Show a loaded run.
 
         ``open_molecule``: True puts the saved molecule into the editor,
         None asks when the editor holds a different molecule, False never
-        replaces it.
+        replaces it.  Returns False when the user kept the open document.
         """
         from . import export
 
+        self.vibrations.stop()
         result = doc["result"]
         symbols = list(doc.get("symbols") or [])
         saved = result.get("positions") or doc.get("positions_angstrom")
-        self._symbols = symbols
-        self._settings = doc.get("settings") or None
-        self._positions = doc.get("positions_angstrom")
+
+        def is_saved_molecule(mol):
+            return (mol is not None and saved is not None
+                    and [a.GetSymbol() for a in mol.GetAtoms()] == symbols
+                    and export.same_bonds(mol, doc))
+
         mol = getattr(self.context, "current_mol", None)
-        matches = (mol is not None and saved is not None
-                   and [a.GetSymbol() for a in mol.GetAtoms()] == symbols)
+        matches = is_saved_molecule(mol)
         if not matches and open_molecule is not False:
             if open_molecule is None:
                 open_molecule = QMessageBox.question(
@@ -662,10 +669,14 @@ class CalculatorDialog(QDialog):
                     "molecule in the editor?") == QMessageBox.StandardButton.Yes
             saved_mol = export.molecule_from_doc(doc) if open_molecule else None
             if saved_mol is not None:
-                self.context.current_mol = saved_mol
+                if not self._open_in_editor(saved_mol):
+                    self.lbl_status.setText("Loading cancelled.")
+                    return False
                 mol = getattr(self.context, "current_mol", None)
-                matches = (mol is not None
-                           and [a.GetSymbol() for a in mol.GetAtoms()] == symbols)
+                matches = is_saved_molecule(mol)
+        self._symbols = symbols
+        self._settings = doc.get("settings") or None
+        self._positions = doc.get("positions_angstrom")
         # The 3D view features (mode animation) work on the editor molecule
         # when it is the same molecule; offer to put the saved geometry in.
         self._run_mol = None
@@ -697,6 +708,35 @@ class CalculatorDialog(QDialog):
         self.vibrations.clear()
         self._display(result)
         self.lbl_status.setText(f"Loaded {name}.{note}".replace("Loaded .", "Loaded."))
+        return True
+
+    def _open_in_editor(self, mol) -> bool:
+        """Open ``mol`` as a new document; False if the user keeps the old one.
+
+        Same steps as the host's own 3D loaders. Setting only the molecule
+        would leave the old 2D drawing and file name in place, and the next
+        save would write both structures into the old project.
+        """
+        mw = self.context.get_main_window()
+        if mw is not None:
+            if not mw.state_manager.check_unsaved_changes():
+                return False
+            mw.edit_actions_manager.clear_all(skip_check=True)
+            # Keeps the host's RDKit optimization off, as for any such XYZ.
+            mw.is_xyz_derived = core.is_unchecked_xyz(mol)
+        self.context.current_mol = mol
+        self.context.enter_3d_viewer_mode()
+        self.context.reset_3d_camera()
+        self.context.push_undo_checkpoint()
+        return True
+
+    def _confirm_overwrite(self, paths) -> bool:
+        """Ask before replacing files the save dialog did not mention."""
+        names = "\n".join(os.path.basename(p) for p in paths)
+        return QMessageBox.question(
+            self, PLUGIN_NAME, f"These files exist already:\n{names}\n\nReplace them?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
 
     def save_results(self):
         """Write the text report and the JSON file."""
@@ -713,10 +753,13 @@ class CalculatorDialog(QDialog):
             written = export.write_results(
                 path, self._result, symbols=self._symbols, positions=self._positions,
                 summary_text=self.format_summary(self._result), settings=self._settings,
-                plugin_version=PLUGIN_VERSION, molblock=self._final_molblock())
+                plugin_version=PLUGIN_VERSION, molblock=self._final_molblock(),
+                confirm=self._confirm_overwrite)
         except (OSError, ValueError) as exc:
             logger.exception("Saving results failed")
             QMessageBox.warning(self, PLUGIN_NAME, f"Could not save the results:\n{exc}")
+            return
+        if not written:
             return
         names = ", ".join(os.path.basename(p) for p in written)
         self.lbl_status.setText(f"Saved {names}.")

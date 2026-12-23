@@ -162,7 +162,7 @@ def write_gif(frames, path: str, fps: int = 20, transparent: bool = True,
 def capture_mode_frames(panel, frames: int, transparent: bool = True):
     """Screenshots of the selected mode through one cycle.
 
-    Moves the editor molecule like Play does and puts it back
+    Draws displaced copies like Play does and the molecule itself again
     afterwards, whatever happens.
     """
     idx = panel.current_mode()
@@ -174,22 +174,16 @@ def capture_mode_frames(panel, frames: int, transparent: bool = True):
         raise ValueError("There is no 3D view to capture.")
     panel.stop()
     panel._clear_arrows()
-    mol = panel._mol
-    saved = np.asarray(mol.GetConformer().GetPositions(), dtype=float)
-    amp = panel.spin_amp.value()
     images = []
     try:
         for k in range(frames):
-            phase = 2 * math.pi * k / frames
-            panel._set_positions(saved + panel.modes[idx] * amp * math.sin(phase))
-            panel._redraw()
+            panel.draw_displaced(idx, 2 * math.pi * k / frames)
             QApplication.processEvents()
             plotter.render()
             img = plotter.screenshot(transparent_background=transparent, return_img=True)
             if img is not None:
                 images.append(np.asarray(img))
     finally:
-        panel._set_positions(saved)
-        panel._redraw()
+        panel.draw_rest()
         panel._show_arrows()
     return images
