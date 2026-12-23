@@ -31,8 +31,8 @@ The AIMNet2 Calculator plugin has the same layout with AIMNet2 as the backend.
 - **Frequencies:** numerical Hessian from the forces, with translations and
   rotations projected out
 - **Vibrations:** pick a mode to see its displacement arrows in the 3D view,
-  or press Play to animate it; the editor's coordinates are put back when it
-  stops. The modes are also drawn as a stick spectrum of band positions;
+  or press Play to animate a copy; the molecule in the editor does not move.
+  The modes are also drawn as a stick spectrum of band positions;
   orb-models 0.7.0 gives no atomic charges, so there are no IR intensities
   (later releases that report charges add approximate ones)
 - **Charge / spin:** read from the molecule (RDKit formal charge and radical

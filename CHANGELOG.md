@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.2.2 — 2026-12-23
+
+### Wrong results
+
+- A project, XYZ or input file saved while a vibration was playing contained
+  the displaced geometry (by up to the amplitude, 0.3 A by default). Play and
+  Save GIF now draw a copy. Save again any file written during Play.
+- Opening the molecule of a loaded run changed only the 3D structure: the 2D
+  drawing and the file name of the open project stayed, so the next save
+  wrote both structures into that project. It now opens as a new document,
+  after the usual question about unsaved changes. Check projects saved right
+  after loading a run of another molecule.
+- Load results took an isomer with the same element order (o- and m-xylene)
+  for the saved molecule and could put the coordinates on the wrong bonds.
+- A long linear molecule that was slightly bent (diacetylene) lost a bending
+  mode, which made the ZPE too low. Atoms up to 0.05 A off the axis (was
+  0.01) now count as linear. Repeat frequencies of linear molecules that
+  list 3N-6 instead of 3N-5 modes.
+
+### Fixed
+
+- Going back to a precision used earlier in the session stopped with a dtype
+  error, and a second float32-highest run could use float32-high. The
+  precision is now set for every run.
+- Frequencies with float32-high carry a note in the summary: orb-models
+  recommends float32-highest for them. The default is unchanged.
+- Loading results while a mode was playing put the old geometry back.
+- Save results asks before it replaces an existing `<name>.json`.
+
 ## 0.2.1 — 2026-12-23
 
 - Metal complexes loaded from XYZ can be calculated. Every run of a
