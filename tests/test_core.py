@@ -255,7 +255,16 @@ def test_backend_options_match_make_calculator():
         assert name in params
         assert choices
     precision = dict((o[0], o[2]) for o in core.BACKEND_OPTIONS)["precision"]
-    assert [v for _t, v in precision] == list(core.PRECISIONS)
+    assert [v for _t, v in precision] == [core.AUTO_PRECISION, *core.PRECISIONS]
+
+
+@pytest.mark.parametrize("mode, expected", [
+    ("singlepoint", "float32-high"), ("optimization", "float32-high"),
+    ("frequencies", "float32-highest"), ("opt_freq", "float32-highest")])
+def test_automatic_precision_follows_the_task(mode, expected):
+    assert core.resolve_precision(core.AUTO_PRECISION, mode) == expected
+    for chosen in core.PRECISIONS:
+        assert core.resolve_precision(chosen, mode) == chosen
 
 
 # --------------------------------------------------------------------------

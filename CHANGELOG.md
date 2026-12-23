@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.3 — 2026-12-24
+
+### Changed
+
+- The two tasks with frequencies now run with float32-highest, which
+  orb-models recommends for them, unless you choose a precision yourself.
+  Frequencies differ slightly from those of earlier versions with the default
+  setting. Energies and optimizations keep float32-high.
+
 ## 0.2.2 — 2026-12-23
 
 ### Wrong results

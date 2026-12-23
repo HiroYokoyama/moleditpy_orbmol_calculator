@@ -69,18 +69,28 @@ DEVICES = ("auto", "cpu", "cuda")
 
 # Numerical precision of the network (orb-models' "precision" argument).
 PRECISIONS = ("float32-high", "float32-highest", "float64")
+AUTO_PRECISION = "auto"
 
 # Extra backend settings the dialog shows as combo boxes:
 # (keyword for make_calculator, label, [(text, value), ...], tooltip).
 BACKEND_OPTIONS = (
     ("precision", "Precision:",
-     [("float32-high (default)", "float32-high"),
+     [("Automatic (default)", AUTO_PRECISION),
+      ("float32-high", "float32-high"),
       ("float32-highest", "float32-highest"),
       ("float64 (slowest, most precise)", "float64")],
-     "Numerical precision of the network. float32-high is fastest; "
-     "float32-highest or float64 give smoother energies for tight "
-     "optimisations and frequencies."),
+     "Numerical precision of the network. Automatic uses float32-highest "
+     "for the tasks with frequencies, as orb-models recommends, and "
+     "float32-high, the fastest, for the others. float64 is the smoothest."),
 )
+
+
+def resolve_precision(precision: str, mode: str) -> str:
+    """The precision a task runs with when it is left on Automatic."""
+    if precision != AUTO_PRECISION:
+        return precision
+    return "float32-highest" if mode in ("frequencies", "opt_freq") else "float32-high"
+
 
 _base_cache: dict = {}
 
