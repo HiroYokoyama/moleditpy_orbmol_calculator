@@ -78,6 +78,44 @@ def test_extract_rejects_bracket_hydrogens():
         core.extract_numbers_positions(mol)
 
 
+def _unchecked_xyz(rows, bonds):
+    """A molecule as MoleditPy builds it from an XYZ file without RDKit chemistry."""
+    rw = Chem.RWMol()
+    conf = Chem.Conformer(len(rows))
+    for i, (symbol, *xyz) in enumerate(rows):
+        rw.AddAtom(Chem.Atom(symbol))
+        conf.SetAtomPosition(i, [float(v) for v in xyz])
+    rw.AddConformer(conf)
+    for i, j in bonds:
+        rw.AddBond(i, j, Chem.BondType.SINGLE)
+    mol = rw.GetMol()
+    mol.SetIntProp("_xyz_skip_checks", 1)
+    return mol
+
+
+def _iron_dicarbonyl():
+    return _unchecked_xyz(
+        [("C", 1.8, 0, 0), ("O", 2.95, 0, 0), ("Fe", 0, 0, 0),
+         ("C", -1.8, 0, 0), ("O", -2.95, 0, 0)],
+        [(0, 1), (0, 2), (2, 3), (3, 4)])
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_metal_complex_from_xyz_is_read(cached):
+    mol = _iron_dicarbonyl()
+    if cached:  # a host action may have filled in hydrogens on the CO carbons
+        mol.UpdatePropertyCache(strict=False)
+    numbers, positions = core.extract_numbers_positions(mol)
+    assert numbers == [6, 8, 26, 6, 8] and positions[0] == [1.8, 0.0, 0.0]
+    assert core.derive_charge_and_multiplicity(mol) == (0, 1)
+
+
+def test_odd_electron_xyz_is_a_doublet():
+    mol = _unchecked_xyz([("Cu", 0, 0, 0), ("O", 1.8, 0, 0), ("H", 2.1, 0.9, 0),
+                          ("H", 2.1, -0.9, 0)], [(0, 1), (1, 2), (1, 3)])
+    assert core.derive_charge_and_multiplicity(mol) == (0, 2)
+
+
 def test_extract_rejects_dummy_atoms():
     mol = Chem.MolFromSmiles("*C")
     mol = Chem.AddHs(mol)

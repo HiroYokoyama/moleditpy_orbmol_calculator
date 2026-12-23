@@ -143,8 +143,13 @@ def molecule_from_doc(doc: dict):
 
     block = doc.get("molblock")
     if block:
-        mol = Chem.MolFromMolBlock(block, removeHs=False, sanitize=True)
+        # A molecule from an unchecked XYZ must come back unchecked, or RDKit
+        # adds hydrogens to its distance-based single bonds.
+        unchecked = bool((doc.get("settings") or {}).get("unchecked_xyz"))
+        mol = Chem.MolFromMolBlock(block, removeHs=False, sanitize=not unchecked)
         if mol is not None:
+            if unchecked:
+                mol.SetIntProp("_xyz_skip_checks", 1)
             return mol
     symbols = doc.get("symbols") or []
     positions = doc["result"].get("positions") or doc.get("positions_angstrom")

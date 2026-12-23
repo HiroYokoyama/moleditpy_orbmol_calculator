@@ -273,6 +273,67 @@ def test_invalid_input_warns(qtbot, emt, warnings, mol, expected):
     assert expected in warnings[0]
 
 
+def _nickel_carbonyl():
+    """Ni-C-O as MoleditPy loads it from an XYZ file: no RDKit chemistry."""
+    rw = Chem.RWMol()
+    conf = Chem.Conformer(3)
+    for i, (symbol, x) in enumerate((("Ni", 0.0), ("C", 1.7), ("O", 2.85))):
+        rw.AddAtom(Chem.Atom(symbol))
+        conf.SetAtomPosition(i, (x, 0.0, 0.0))
+    rw.AddConformer(conf)
+    rw.AddBond(0, 1, Chem.BondType.SINGLE)
+    rw.AddBond(1, 2, Chem.BondType.SINGLE)
+    mol = rw.GetMol()
+    mol.SetIntProp("_xyz_skip_checks", 1)
+    return mol
+
+
+def _answer(monkeypatch, button):
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question",
+                        lambda *a, **k: asked.append(a[2]) or button)
+    return asked
+
+
+def test_metal_complex_from_xyz_asks_for_the_charge(qtbot, emt, warnings, monkeypatch):
+    dialog = gui.CalculatorDialog(FakeContext(_nickel_carbonyl()))
+    qtbot.addWidget(dialog)
+    asked = _answer(monkeypatch, QMessageBox.StandardButton.No)
+    dialog._on_run()
+    assert dialog._worker is None and not emt
+    assert "charge +0 and multiplicity 1" in asked[0]
+
+    asked = _answer(monkeypatch, QMessageBox.StandardButton.Yes)
+    _run(qtbot, dialog)
+    assert len(asked) == 1 and not warnings
+    assert (emt[0]["charge"], emt[0]["multiplicity"]) == (0, 1)
+    assert "not known from the XYZ file" in dialog.log_text.toPlainText()
+
+
+def test_charge_set_by_hand_is_not_asked_for(qtbot, emt, warnings, monkeypatch):
+    dialog = gui.CalculatorDialog(FakeContext(_nickel_carbonyl()))
+    qtbot.addWidget(dialog)
+    asked = _answer(monkeypatch, QMessageBox.StandardButton.No)
+    dialog.chk_auto_charge.setChecked(False)
+    dialog.spin_charge.setValue(2)
+    _run(qtbot, dialog)
+    assert not asked and not warnings and emt[0]["charge"] == 2
+
+
+def test_saved_metal_complex_can_be_run_again(qtbot, emt, warnings, monkeypatch):
+    from orbmol_calculator import export
+
+    dialog = gui.CalculatorDialog(FakeContext(_nickel_carbonyl()))
+    qtbot.addWidget(dialog)
+    _answer(monkeypatch, QMessageBox.StandardButton.Yes)
+    _run(qtbot, dialog)
+    mol = export.molecule_from_doc({
+        "molblock": dialog._final_molblock(), "settings": dialog._settings,
+        "result": dialog._result})
+    assert mol.GetNumBonds() == 2
+    assert core.extract_numbers_positions(mol)[0] == [28, 6, 8]
+
+
 def test_corrupt_molecule_reports_critical(qtbot, emt, warnings, monkeypatch):
     def boom(mol):
         raise RuntimeError("bad molecule")

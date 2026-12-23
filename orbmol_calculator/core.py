@@ -195,6 +195,17 @@ def check_spin_state(numbers, charge: int, multiplicity: int) -> None:
         )
 
 
+def is_unchecked_xyz(mol) -> bool:
+    """True for a molecule MoleditPy loaded from XYZ without RDKit chemistry.
+
+    MoleditPy does this for d- and f-block metals and on request. Bonds come
+    from distances, there are no formal charges, and RDKit has not worked out
+    the hydrogen counts: asking for them raises an error. Every atom,
+    hydrogens included, came from the file, so no hydrogen is missing.
+    """
+    return bool(mol.HasProp("_xyz_skip_checks"))
+
+
 def derive_charge_and_multiplicity(mol) -> tuple[int, int]:
     """Total charge and spin multiplicity from an RDKit molecule.
 
@@ -207,9 +218,9 @@ def derive_charge_and_multiplicity(mol) -> tuple[int, int]:
 
     charge = Chem.GetFormalCharge(mol)
     unpaired = sum(atom.GetNumRadicalElectrons() for atom in mol.GetAtoms())
-    n_electrons = sum(
-        atom.GetAtomicNum() + atom.GetTotalNumHs() for atom in mol.GetAtoms()
-    ) - charge
+    n_electrons = sum(atom.GetAtomicNum() for atom in mol.GetAtoms()) - charge
+    if not is_unchecked_xyz(mol):
+        n_electrons += sum(atom.GetTotalNumHs() for atom in mol.GetAtoms())
     if (n_electrons - unpaired) % 2 != 0:
         unpaired = unpaired + 1 if unpaired == 0 else unpaired - 1
     return charge, unpaired + 1
@@ -230,7 +241,9 @@ def extract_numbers_positions(mol) -> tuple[list[int], list[list[float]]]:
             "The molecule has no 3D coordinates.\n"
             "Use '3D Edit > Generate 3D Coordinates' first."
         )
-    missing_h = sum(atom.GetTotalNumHs() for atom in mol.GetAtoms())
+    missing_h = 0
+    if not is_unchecked_xyz(mol):
+        missing_h = sum(atom.GetTotalNumHs() for atom in mol.GetAtoms())
     if missing_h:
         raise ValueError(
             f"The molecule has {missing_h} hydrogen(s) with no 3D coordinates, "
